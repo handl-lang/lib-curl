@@ -54,10 +54,18 @@ fi
 scan_dirs=("$SRC_DIR")
 [ -d "$GEN_DIR" ] && scan_dirs+=("$GEN_DIR")
 
-# The corpus is mixed-dialect: canonical `.hnl` and arrow/contract `.hnl`
-# (`~>`, `cap`/`op`/`handl`/`tag` declarations, a leading `axiom`). The
-# canonical tools cannot parse the arrow dialect, so mirror
-# `scripts/dogfood-gate.sh`'s detector and gate only the canonical files.
+# The corpus is mixed-dialect. This detector mirrors
+# `handl-plugin-ext-detect::detect_dialect` — the authority `hnl
+# typecheck`/`lint` route on — not the older dogfood gate:
+#
+# - `Dialect::Contract` (first top-level line `axiom `) is *gateable*:
+#   `hnl typecheck` validates it via the contract parser.
+# - `Dialect::Arrow` is skipped: top-level `cap`/`op`/`handl`/`tag`
+#   declarations, call-form combinators (`arr(`/`first(`/`choice(`/
+#   `loop(`/`comp(`/`app(`), or `rec {`.
+# - Everything else is `Dialect::Canonical` — including `~>` lambdas and
+#   `>>>`/`|||` composition (canonical operators since ADR-0119) and
+#   `export name: Sig := impl` contract declarations (P-015).
 is_canonical() {
   awk '
   function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
@@ -67,23 +75,23 @@ is_canonical() {
     if (s ~ /^[[:space:]]/) return ""
     return strip_comment(s)
   }
-  BEGIN { first=1; arrow=0 }
+  BEGIN { first=1; contract=0; arrow=0 }
   {
     tl = top_level($0)
     if (first && tl != "") {
-      if (tl ~ /^axiom /) { exit 1 }
+      if (tl ~ /^axiom /) { contract=1 }
       first = 0
     }
     if (tl ~ /^(cap|op|handl|tag) /) { arrow = 1 }
     code = strip_comment($0)
     if (code != "") {
-      if (index(code, "|||") || code ~ /(^|[^a-zA-Z0-9_.])(arr|first|choice|loop|comp|app)\(/)
+      if (code ~ /(^|[^a-zA-Z0-9_.])(arr|first|choice|loop|comp|app)\(/)
         { arrow = 1 }
-      if (code ~ /(^|[^a-zA-Z0-9_.])~>/) { arrow = 1 }
       if (code ~ /(^|[^a-zA-Z0-9_.])rec[[:space:]]*\{/) { arrow = 1 }
     }
   }
-  END { exit (arrow ? 1 : 0) }
+  # Contract wins over arrow markers, matching detect_dialect order.
+  END { exit ((arrow && !contract) ? 1 : 0) }
   ' "$1"
 }
 
